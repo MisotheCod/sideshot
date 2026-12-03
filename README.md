@@ -27,7 +27,7 @@ Sideshot fixes the middle part. A capture doesn't become a file you have to hunt
 ## Features
 
 - **Menu-bar app** — no Dock icon; lives in the status bar.
-- **Global hotkeys**
+- **Global hotkeys** (when available). You can always start from the Sideshot menu instead.
   - `⌘⇧4` — capture an area. The display freezes the moment the hotkey fires, so nothing moves underneath your selection
   - `⌘⇧3` — capture the full screen
   - `⌘⇧5` — one picker, two tabs: **Screenshot** or **Record**, each with screen / window / area
@@ -49,7 +49,7 @@ Sideshot fixes the middle part. A capture doesn't become a file you have to hunt
 
 ## Privacy
 
-No telemetry, no accounts, no cloud. Captures never leave your Mac — text recognition and OCR run on-device through Apple's Vision framework.
+No capture uploads, analytics, or accounts. Captures stay on your Mac unless you share them. Text recognition runs on-device through Apple’s Vision framework. Sparkle contacts GitHub to check for updates.
 
 Built with **ScreenCaptureKit**, native SwiftUI/AppKit, and Carbon global hotkeys.
 
@@ -61,7 +61,11 @@ Requires **macOS 14 (Sonoma) or later**. Universal build, Apple silicon and Inte
 
 **Sideshot updates itself.** It checks for a new version once a day and, when there is one, adds a row at the top of its menu: *Sideshot x.y.z is available…*. No re-downloading, no update dialog to miss — everything is EdDSA-signed by [Sparkle](https://sparkle-project.org) and verified before it installs. **Check for Updates…** in the menu forces a check.
 
-> Because the builds are locally signed (not Apple-notarized), macOS Gatekeeper complains on first launch: **right-click → Open**, then confirm. Then grant **Screen Recording** in *System Settings → Privacy & Security → Screen and System Audio Recording* — required for capture and recording. If you ever need to revoke it, quit Sideshot first, otherwise macOS may leave the entry in place.
+### First launch
+
+1. Open **Sideshot.app** from Applications. The release is not Apple-notarized. If macOS says it can’t verify the app and you trust the release you downloaded, see [Apple’s guidance](https://support.apple.com/en-us/102445) for **System Settings → Privacy & Security → Open Anyway**. Don’t override a warning that the app is damaged or will harm your Mac.
+2. To capture or record, enable Sideshot in **System Settings → Privacy & Security → Screen & System Audio Recording**, then quit and reopen Sideshot. If Sideshot isn’t listed, use the **+** button there to add it from Applications.
+3. Click the camera icon in the menu bar and choose a capture action. If a shortcut is listed as unavailable, use the menu instead. To free one used by macOS, go to **System Settings → Keyboard → Keyboard Shortcuts → Screenshots**, change the conflicting shortcut, then quit and reopen Sideshot.
 
 ## Releasing
 
