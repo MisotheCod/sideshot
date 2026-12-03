@@ -1,9 +1,10 @@
 # Releasing Side Shot
 
-A release needs macOS with Xcode, XcodeGen, Python 3, GitHub CLI access to this repository, and the existing release signing identities. Use a clean checkout of the commit you mean to ship.
+Use a clean checkout of the commit you mean to ship. A release needs macOS with Xcode, XcodeGen, Python 3, GitHub CLI access to this repository, and the existing signing identities.
 
-1. Set a new version and increasing build number in `project.yml`, and commit them with the intended release changes. Verify the current public release before choosing the next version.
-2. Run `./release.sh "Release notes"`. It builds in a fresh, isolated directory, signs the built app and update archive, and checks that the staged ZIP, appcast, and notes agree before creating a new tag and publishing.
-3. Confirm the release has all three assets: the ZIP, `appcast.xml`, and the Markdown notes. Verify that the public appcast points to that ZIP and check the new build on a Mac.
+1. Set a new version and increasing build number in `project.yml`, and commit them with the intended changes. Verify the current public release before choosing the new version.
+2. Run `./release.sh "Release notes"`. This uses a fresh build directory, signs the app and archive, validates the ZIP, appcast and notes, and verifies the Ed25519 signature against the public key in the archived app. It then pushes a new, non-forced tag and stages a **draft** release. It does not publish the update.
+3. Review the draft in GitHub and verify it contains the ZIP, `appcast.xml`, and Markdown notes for the intended tag. Download the draft assets for a final installation and update smoke test. Publish only after these checks pass (`gh release edit <tag> -R MisotheCod/sideshot --draft=false`).
+4. Once published, verify the public appcast points to the new ZIP and that the GitHub release serves all three assets.
 
-The script refuses to reuse or overwrite an existing local or remote tag. If a tag was created but publishing failed, verify the exact tagged commit and staged assets before attempting recovery. Do not move or overwrite a published tag. The script removes its temporary files on exit; prefer a new version over reconstructing assets from an uncertain build.
+The script refuses to reuse or overwrite an existing local or remote tag. If a tag was pushed but asset upload failed, verify the commit and the exact validated artifacts before recovery. Do not rewrite a tag. The script removes its temporary files on exit, so prefer a new version over reconstructing assets from an uncertain build.

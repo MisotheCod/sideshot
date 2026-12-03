@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Build Sideshot, sign the archive with Sparkle's EdDSA key, and publish a
+# Build Sideshot, sign the archive with Sparkle's EdDSA key, and stage a
 # GitHub release that includes the appcast.xml the app actually polls.
 #
 #   ./release.sh "Release notes here"
@@ -95,7 +95,7 @@ echo "==> Signing archive and writing appcast.xml"
 # The app polls releases/latest/download/appcast.xml, so every release MUST
 # carry appcast.xml as an asset or every installed copy gets a 404.
 echo "==> Validating the release assets"
-python3 - "${STAGE}" "${ZIP_NAME}" "${TAG}" "${VERSION}" "${BUILD}" "${REPO}" <<'PY'
+python3 - "${STAGE}" "${ZIP_NAME}" "${TAG}" "${VERSION}" "${BUILD}" "${REPO}" > "${WORK}/signature.txt" <<'PY'
 from base64 import b64decode
 from pathlib import Path
 import plistlib
@@ -139,20 +139,52 @@ require((item.findtext(ns + "shortVersionString") or enclosure.get(ns + "shortVe
 require(enclosure.get("url") == f"https://github.com/{repo}/releases/download/{tag}/{zip_name}",
         "Appcast points to the wrong download.")
 require(enclosure.get("length") == str(archive.stat().st_size), "Appcast download length does not match the ZIP.")
-require(len(b64decode(enclosure.get(ns + "edSignature", ""), validate=True)) == 64,
-        "Appcast enclosure is missing a valid-format EdDSA signature.")
+signature = enclosure.get(ns + "edSignature", "")
+public_key = plist.get("SUPublicEDKey", "")
+require(len(b64decode(signature, validate=True)) == 64, "Appcast enclosure has no valid-format EdDSA signature.")
+require(len(b64decode(public_key, validate=True)) == 32, "Archived app has no valid-format Sparkle public key.")
+print(public_key)
+print(signature)
 PY
+
+cat > "${WORK}/verify-sparkle.swift" <<'SWIFT'
+import CryptoKit
+import Foundation
+
+let args = CommandLine.arguments
+guard args.count == 4,
+      let publicKey = Data(base64Encoded: args[2]),
+      let signature = Data(base64Encoded: args[3]) else {
+    fatalError("Invalid Ed25519 verification inputs.")
+}
+do {
+    let key = try Curve25519.Signing.PublicKey(rawRepresentation: publicKey)
+    let archive = try Data(contentsOf: URL(fileURLWithPath: args[1]), options: .mappedIfSafe)
+    guard key.isValidSignature(signature, for: archive) else {
+        fputs("!! Sparkle signature does not verify against the archived app's SUPublicEDKey.\n", stderr)
+        exit(1)
+    }
+} catch {
+    fputs("!! Could not verify the Sparkle signature: \(error)\n", stderr)
+    exit(1)
+}
+SWIFT
+{
+  IFS= read -r PUBLIC_KEY
+  IFS= read -r SIGNATURE
+} < "${WORK}/signature.txt"
+xcrun swift "${WORK}/verify-sparkle.swift" "${STAGE}/${ZIP_NAME}" "${PUBLIC_KEY}" "${SIGNATURE}"
 
 [[ "$(git rev-parse HEAD)" == "${RELEASE_COMMIT}" && -z "$(git status --porcelain)" ]] \
   || fail "Source changed during the build; refusing to publish."
 
-echo "==> Publishing ${TAG}"
+echo "==> Staging draft release ${TAG}"
 git tag "${TAG}" "${RELEASE_COMMIT}"
 git push -q origin "refs/tags/${TAG}:refs/tags/${TAG}"
-gh release create "${TAG}" -R "${REPO}" --verify-tag \
+gh release create "${TAG}" -R "${REPO}" --verify-tag --draft \
   "${STAGE}/${ZIP_NAME}" "${STAGE}/appcast.xml" "${STAGE}/Sideshot-${TAG}.md" \
   --title "Sideshot ${TAG}" --notes "${NOTES}"
 
-echo "==> Done. Installed copies will offer ${TAG} within a day, or immediately"
-echo "    from the menu bar: Check for Updates…"
-echo "    Feed: https://github.com/${REPO}/releases/latest/download/appcast.xml"
+echo "==> Draft assets uploaded. Verify all three GitHub assets before publishing."
+echo "    After verification: gh release edit ${TAG} -R ${REPO} --draft=false"
+echo "    Public feed after publication: https://github.com/${REPO}/releases/latest/download/appcast.xml"
