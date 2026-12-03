@@ -71,17 +71,17 @@ struct OnboardingView: View {
                     Image(systemName: "keyboard")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(.orange)
-                    Text("Turn off macOS's screenshot shortcuts")
+                    Text("Shortcuts are optional")
                         .font(.body.weight(.semibold))
                 }
-                Text("⌘⇧3, ⌘⇧4 and ⌘⇧5 are already used by the built-in screenshot tool. Open Keyboard Shortcuts → Screenshots and untick all three so Sideshot's hotkeys take over.")
+                Text("Capture from the Sideshot menu bar icon without changing any shortcuts. If a shortcut is taken, change it under Keyboard Shortcuts → Screenshots, then reopen Sideshot.")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Button {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard")!)
                 } label: {
-                    Label("Open Keyboard Shortcuts", systemImage: "arrow.up.forward.app")
+                    Label("Open Keyboard Settings", systemImage: "arrow.up.forward.app")
                 }
                 .buttonStyle(.bordered)
             }
@@ -97,11 +97,11 @@ struct OnboardingView: View {
             Button {
                 NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
             } label: {
-                Label("Grant Screen Recording", systemImage: "rectangle.inset.filled.badge.record")
+                Label("Open Screen Recording Settings", systemImage: "rectangle.inset.filled.badge.record")
             }
             .buttonStyle(.bordered)
 
-            Text("Required once, so Sideshot can see your screen.")
+            Text("Enable Sideshot to allow captures, then quit and reopen it.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .padding(.top, 6)

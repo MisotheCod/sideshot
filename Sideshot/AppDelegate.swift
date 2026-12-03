@@ -24,7 +24,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverD
     private var recordingWindowID: CGWindowID?
     private var lastCaptureError: String?
     private var recordingRect: NSRect?
-    private var needsScreenPermission = false
     private var windowSelectionWindow: NSWindow?
 
     // MARK: - Launch
@@ -46,8 +45,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverD
         Recorder.shared.onError = { [weak self] error in
             Task { @MainActor in self?.notifyError(error) }
         }
-        setupStatusItem()
         registerHotkeys()
+        setupStatusItem()
         // Sparkle: background update checks, plus a manual menu item.
         updaterController = SPUStandardUpdaterController(startingUpdater: true,
                                                         updaterDelegate: nil,
@@ -146,13 +145,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverD
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
-        needsScreenPermission = !CGPreflightScreenCaptureAccess()
+        let needsScreenPermission = !CGPreflightScreenCaptureAccess()
 
         func item(_ title: String, _ action: Selector, key: String = "", mods: NSEvent.ModifierFlags = []) -> NSMenuItem {
             let it = NSMenuItem(title: title, action: action, keyEquivalent: key)
             it.keyEquivalentModifierMask = mods
             it.target = self
             return it
+        }
+
+        func captureItem(_ title: String, _ action: Selector, key: String, id: UInt32) -> NSMenuItem {
+            let registered = hotkeyManager.isRegistered(id)
+            return item(title, action, key: registered ? key : "", mods: registered ? [.command, .shift] : [])
         }
 
         // Always show the running version and whether capture will actually work —
@@ -164,8 +168,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverD
         menu.addItem(header)
 
         let perm = NSMenuItem(title: needsScreenPermission
-                              ? "Screen Recording: NOT granted"
-                              : "Screen Recording: granted",
+                              ? "Screen Recording: Not enabled"
+                              : "Screen Recording: Enabled",
                               action: nil, keyEquivalent: "")
         perm.isEnabled = false
         menu.addItem(perm)
@@ -177,15 +181,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverD
         }
 
         if needsScreenPermission {
-            menu.addItem(item("Screen Recording permission needed…", #selector(openScreenRecordingSettings)))
+            menu.addItem(item("Open Screen Recording Settings…", #selector(openScreenRecordingSettings)))
             menu.addItem(.separator())
         }
-        menu.addItem(item("Capture Area", #selector(captureArea), key: "4", mods: [.command, .shift]))
-        menu.addItem(item("Capture Fullscreen", #selector(captureFullscreen), key: "3", mods: [.command, .shift]))
+        menu.addItem(captureItem("Capture Area", #selector(captureArea), key: "4", id: 1))
+        menu.addItem(captureItem("Capture Fullscreen", #selector(captureFullscreen), key: "3", id: 2))
         menu.addItem(item("Capture Window", #selector(captureWindow)))
-        menu.addItem(item("Capture Scrolling Page", #selector(captureScrollPage), key: "6", mods: [.command, .shift]))
+        menu.addItem(captureItem("Capture Scrolling Page", #selector(captureScrollPage), key: "6", id: 4))
         menu.addItem(.separator())
-        menu.addItem(item("Capture or Record…", #selector(recordToggle), key: "5", mods: [.command, .shift]))
+        if Recorder.shared.isRecording {
+            menu.addItem(captureItem("Stop Recording", #selector(stopRecording), key: "5", id: 3))
+        } else {
+            menu.addItem(captureItem("Capture or Record…", #selector(recordToggle), key: "5", id: 3))
+        }
+        let missing = [(1 as UInt32, "⌘⇧4"), (2, "⌘⇧3"), (3, "⌘⇧5"), (4, "⌘⇧6")]
+            .filter { !hotkeyManager.isRegistered($0.0) }
+            .map { $0.1 }
+        if !missing.isEmpty {
+            menu.addItem(.separator())
+            let notice = NSMenuItem(title: "Shortcuts unavailable: \(missing.joined(separator: ", "))", action: nil, keyEquivalent: "")
+            notice.isEnabled = false
+            menu.addItem(notice)
+            menu.addItem(item("Shortcut Help…", #selector(showOnboardingAction)))
+        }
         menu.addItem(.separator())
         menu.addItem(item("Copy Last Capture", #selector(copyLast)))
         menu.addItem(item("Save Last Capture", #selector(saveLast)))
@@ -232,13 +250,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverD
         panel.directoryURL = saveDirectory
         if panel.runModal() == .OK, let url = panel.url {
             UserDefaults.standard.set(url.path, forKey: "SaveDirectoryPath")
-            statusItem.menu = buildMenu()
         }
     }
 
     // MARK: - Hotkeys
 
     private func registerHotkeys() {
+        hotkeyManager.install()
         hotkeyManager.register(keyCode: UInt32(kVK_ANSI_4), modifiers: UInt32(cmdKey | shiftKey), id: 1) { [weak self] in
             self?.captureArea()
         }
@@ -251,7 +269,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverD
         hotkeyManager.register(keyCode: UInt32(kVK_ANSI_6), modifiers: UInt32(cmdKey | shiftKey), id: 4) { [weak self] in
             self?.captureScrollPage()
         }
-        hotkeyManager.install()
     }
 
     // MARK: - Screenshot capture
@@ -348,7 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverD
             do {
                 try FileManager.default.copyItem(at: src, to: dest)
             } catch {
-                notifyError(error)
+                notifyError(error, isSaving: true)
                 return
             }
             flashAndRemove(item, label: "Saved")
@@ -357,7 +374,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverD
             do {
                 try png.write(to: CaptureNaming.uniqueURL(for: nextScreenshotURL()))
             } catch {
-                notifyError(error)
+                notifyError(error, isSaving: true)
                 return
             }
             flashAndRemove(item, label: "Saved")
@@ -623,27 +640,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverD
         let screen = CGPreflightScreenCaptureAccess()
         let ax = AXIsProcessTrusted()
         sideLog.notice("perm screenCapture=\(screen, privacy: .public) accessibility=\(ax, privacy: .public) path=\(Bundle.main.bundlePath, privacy: .public)")
-
-        // Without Screen Recording the app cannot enumerate or capture a single window,
-        // which looks exactly like "the feature is broken". Say so plainly instead.
-        if !screen {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-                let alert = NSAlert()
-                alert.messageText = "Sideshot needs Screen Recording"
-                alert.informativeText = """
-                macOS blocks every screenshot and screen recording until this is granted,                 so the window picker and recording do nothing at all.
-
-                Click Open Settings, switch Sideshot on, then quit and reopen Sideshot.
-                """
-                alert.alertStyle = .critical
-                alert.addButton(withTitle: "Open Settings")
-                alert.addButton(withTitle: "Later")
-                NSApp.activate(ignoringOtherApps: true)
-                if alert.runModal() == .alertFirstButtonReturn {
-                    self.openScreenRecordingSettings()
-                }
-            }
-        }
     }
 
     // MARK: - Esc handling
@@ -755,7 +751,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverD
     private func nextScreenshotURL() -> URL { saveDirectory.appendingPathComponent(CaptureNaming.screenshotName()) }
     private func nextRecordingURL() -> URL { saveDirectory.appendingPathComponent(CaptureNaming.recordingName()) }
 
-    private func notifyError(_ error: Error) {
+    private func notifyError(_ error: Error, isSaving: Bool = false) {
         NSSound.beep()
         sideLog.error("capture failed: \(error.localizedDescription, privacy: .public)")
         lastCaptureError = error.localizedDescription
@@ -765,22 +761,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, SPUStandardUserDriverD
             || UserDefaults.standard.bool(forKey: "SIDESHOT_REALCLICKTEST")
             || UserDefaults.standard.bool(forKey: "SIDESHOT_SELFTEST") { return }
 
-        // A beep plus a console line is invisible in practice: the capture just seems
-        // to do nothing. Screen Recording permission is revoked by every rebuild, so
-        // tell the user exactly that instead of failing silently.
+        let needsPermission = !isSaving && !CGPreflightScreenCaptureAccess()
         let alert = NSAlert()
-        alert.messageText = "Sideshot couldn't capture that"
-        alert.informativeText = """
-        \(error.localizedDescription)
-
-        This is usually Screen Recording permission. Open System Settings → Privacy & Security → Screen & System Audio Recording and make sure Sideshot is switched on, then try again.
-        """
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "Open Settings")
-        alert.addButton(withTitle: "Not Now")
+        let detail = error.localizedDescription
+        if needsPermission {
+            alert.messageText = "Enable Screen Recording to capture"
+            alert.informativeText = "In System Settings → Privacy & Security → Screen & System Audio Recording, enable Sideshot. Then quit and reopen it."
+            alert.addButton(withTitle: "Open Settings")
+            alert.addButton(withTitle: "Not Now")
+        } else if isSaving {
+            alert.messageText = "Sideshot couldn’t save the capture"
+            alert.informativeText = "\(detail)\n\nChoose a writable folder from the Sideshot menu and try again."
+            alert.addButton(withTitle: "OK")
+        } else {
+            alert.messageText = "Sideshot couldn’t complete the capture"
+            alert.informativeText = detail
+            alert.addButton(withTitle: "OK")
+        }
         NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn {
-            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
+        if alert.runModal() == .alertFirstButtonReturn && needsPermission {
+            openScreenRecordingSettings()
         }
     }
 
