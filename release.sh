@@ -10,6 +10,7 @@
 #   - the Sparkle EdDSA private key in your login keychain
 #     (regenerate once with: sparkle/bin/generate_keys)
 #   - the Sparkle release tools; this script downloads them if missing
+#   - python3 for archive and appcast validation
 #
 set -euo pipefail
 
@@ -36,10 +37,24 @@ if [[ -n "$(git status --porcelain)" ]]; then
   exit 1
 fi
 
+fail() { printf '!! %s\n' "$*" >&2; exit 1; }
+[[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "${BUILD}" =~ ^[0-9]+$ ]] || fail "Expected a numeric three-part version and integer build number."
+
+git show-ref --verify --quiet "refs/tags/${TAG}" && fail "Tag ${TAG} already exists locally. Bump the version; this script will not replace it."
+REMOTE_TAG=$(git ls-remote --refs origin "refs/tags/${TAG}") || fail "Could not check origin for ${TAG}; stopping."
+[[ -z "${REMOTE_TAG}" ]] || fail "Tag ${TAG} already exists on origin. Bump the version; this script will not replace it."
+RELEASE_COMMIT=$(git rev-parse HEAD)
+
+WORK=$(mktemp -d)
+trap 'rm -rf -- "$WORK"' EXIT
+STAGE="${WORK}/assets"
+DERIVED_DATA="${WORK}/DerivedData"
+mkdir -p "${STAGE}"
+
 if [[ ! -x "${SPARKLE_DIR}/bin/generate_appcast" ]]; then
   echo "==> Fetching Sparkle ${SPARKLE_VER} tools"
   mkdir -p "${SPARKLE_DIR}"
-  curl -sL -o "${SPARKLE_DIR}/sparkle.tar.xz" \
+  curl -fsSL -o "${SPARKLE_DIR}/sparkle.tar.xz" \
     "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VER}/Sparkle-${SPARKLE_VER}.tar.xz"
   tar -xf "${SPARKLE_DIR}/sparkle.tar.xz" -C "${SPARKLE_DIR}"
 fi
@@ -49,10 +64,15 @@ echo "==> Building (universal, Release)"
 # macOS then treats each build as a new app, wiping Screen Recording permission on
 # every update. A real identity yields a stable designated requirement instead.
 xcodebuild -project Sideshot.xcodeproj -scheme Sideshot -configuration Release \
+  -derivedDataPath "${DERIVED_DATA}" \
   ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build >/dev/null
 
-APP=$(ls -d ~/Library/Developer/Xcode/DerivedData/Sideshot-*/Build/Products/Release/Sideshot.app | head -1)
+APP="${DERIVED_DATA}/Build/Products/Release/Sideshot.app"
+[[ -x "${APP}/Contents/MacOS/Sideshot" && -s "${APP}/Contents/Info.plist" ]] || fail "Build did not produce the expected app bundle."
+BUNDLE_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP}/Contents/Info.plist")
+BUNDLE_BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${APP}/Contents/Info.plist")
+[[ "${BUNDLE_VERSION}" == "${VERSION}" && "${BUNDLE_BUILD}" == "${BUILD}" ]] || fail "Built app version/build does not match ${VERSION} (${BUILD})."
 
 SIGN_ID="${SIDESHOT_SIGN_ID:-Apple Development: Cameron Robinson (UZ77KFPK83)}"
 echo "==> Signing with ${SIGN_ID}"
@@ -63,7 +83,6 @@ codesign --force --deep --options runtime --timestamp=none \
 codesign --verify --deep --strict "${APP}"
 codesign -d -r- "${APP}" 2>&1 | grep -i "designated" || true
 
-STAGE=$(mktemp -d)
 ZIP_NAME="Sideshot-${TAG}.zip"
 echo "==> Archiving ${ZIP_NAME}"
 ditto -c -k --sequesterRsrc --keepParent "${APP}" "${STAGE}/${ZIP_NAME}"
@@ -75,10 +94,62 @@ echo "==> Signing archive and writing appcast.xml"
 
 # The app polls releases/latest/download/appcast.xml, so every release MUST
 # carry appcast.xml as an asset or every installed copy gets a 404.
+echo "==> Validating the release assets"
+python3 - "${STAGE}" "${ZIP_NAME}" "${TAG}" "${VERSION}" "${BUILD}" "${REPO}" <<'PY'
+from base64 import b64decode
+from pathlib import Path
+import plistlib
+import sys
+import xml.etree.ElementTree as ET
+from zipfile import ZipFile
+
+stage, zip_name, tag, version, build, repo = sys.argv[1:]
+root = Path(stage)
+archive = root / zip_name
+appcast = root / "appcast.xml"
+notes = root / f"Sideshot-{tag}.md"
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(f"!! {message}")
+
+for asset in (archive, appcast, notes):
+    require(asset.is_file() and asset.stat().st_size > 0, f"Missing or empty asset: {asset.name}")
+with ZipFile(archive) as bundle:
+    require(bundle.testzip() is None, "Release ZIP failed integrity check.")
+    plist = plistlib.loads(bundle.read("Sideshot.app/Contents/Info.plist"))
+    require(plist.get("CFBundleIdentifier") == "com.cam.sideshot", "Unexpected bundle identifier.")
+    require(plist.get("CFBundleShortVersionString") == version and plist.get("CFBundleVersion") == build,
+            "Archived app version/build does not match the release.")
+    require(bundle.getinfo("Sideshot.app/Contents/MacOS/Sideshot").file_size > 0,
+            "Archived app executable is missing or empty.")
+
+ns = "{http://www.andymatuschak.org/xml-namespaces/sparkle}"
+feed = ET.parse(appcast).getroot()
+items = feed.findall("./channel/item")
+require(len(items) == 1, "Expected exactly one appcast item for the new release.")
+item = items[0]
+enclosures = item.findall("enclosure")
+require(len(enclosures) == 1, "Expected exactly one appcast download.")
+enclosure = enclosures[0]
+require((item.findtext(ns + "version") or enclosure.get(ns + "version")) == build,
+        "Appcast build does not match the archive.")
+require((item.findtext(ns + "shortVersionString") or enclosure.get(ns + "shortVersionString")) == version,
+        "Appcast version does not match the archive.")
+require(enclosure.get("url") == f"https://github.com/{repo}/releases/download/{tag}/{zip_name}",
+        "Appcast points to the wrong download.")
+require(enclosure.get("length") == str(archive.stat().st_size), "Appcast download length does not match the ZIP.")
+require(len(b64decode(enclosure.get(ns + "edSignature", ""), validate=True)) == 64,
+        "Appcast enclosure is missing a valid-format EdDSA signature.")
+PY
+
+[[ "$(git rev-parse HEAD)" == "${RELEASE_COMMIT}" && -z "$(git status --porcelain)" ]] \
+  || fail "Source changed during the build; refusing to publish."
+
 echo "==> Publishing ${TAG}"
-git tag -f "${TAG}" >/dev/null
-git push -q origin "${TAG}" --force
-gh release create "${TAG}" -R "${REPO}" \
+git tag "${TAG}" "${RELEASE_COMMIT}"
+git push -q origin "refs/tags/${TAG}:refs/tags/${TAG}"
+gh release create "${TAG}" -R "${REPO}" --verify-tag \
   "${STAGE}/${ZIP_NAME}" "${STAGE}/appcast.xml" "${STAGE}/Sideshot-${TAG}.md" \
   --title "Sideshot ${TAG}" --notes "${NOTES}"
 
